@@ -160,24 +160,43 @@ defmodule SimpleMCP.Tool do
           "invalid :items schema for :array property, expected a schema type atom or map, got: #{inspect(other)}"
   end
 
-  defp normalize_schema_map(map) do
-    normalized = Map.new(map, &normalize_schema_entry/1)
-
-    case normalized do
-      %{"type" => "array"} when not is_map_key(normalized, "items") ->
-        Map.put(normalized, "items", %{"type" => "string"})
-
-      _ ->
-        normalized
-    end
+  defp normalize_schema_map(map) when is_map(map) do
+    map
+    |> Map.new(&normalize_schema_entry/1)
+    |> ensure_array_items()
   end
+
+  defp normalize_schema_map(other) do
+    raise ArgumentError,
+          "invalid nested schema in :items, expected a map, got: #{inspect(other)}"
+  end
+
+  defp ensure_array_items(%{"type" => "array"} = normalized)
+       when not is_map_key(normalized, "items") do
+    Map.put(normalized, "items", %{"type" => "string"})
+  end
+
+  defp ensure_array_items(normalized), do: normalized
 
   defp normalize_schema_entry({key, value}) do
     key_str = to_string(key)
     {key_str, normalize_schema_value(key_str, value)}
   end
 
-  defp normalize_schema_value("type", type) when is_atom(type), do: type_to_json_type(type)
+  @literal_schema_keys ~w(default const enum examples)
+
+  defp normalize_schema_value(key, value) when key in @literal_schema_keys, do: value
+
+  defp normalize_schema_value("type", type)
+       when type in [:string, :integer, :number, :boolean, :array, :object] do
+    type_to_json_type(type)
+  end
+
+  defp normalize_schema_value("type", type) when is_atom(type) do
+    raise ArgumentError,
+          "invalid :items schema type, expected one of :string, :integer, :number, :boolean, :array, :object, got: #{inspect(type)}"
+  end
+
   defp normalize_schema_value("items", items), do: build_items_schema(items)
 
   defp normalize_schema_value("properties", props) when is_map(props) do

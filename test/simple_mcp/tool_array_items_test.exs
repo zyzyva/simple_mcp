@@ -117,5 +117,45 @@ defmodule SimpleMCP.ToolArrayItemsTest do
         Tool.to_mcp_format(tool)
       end
     end
+
+    test "raises ArgumentError on non-map nested property schema or unknown atom type" do
+      bad_nested =
+        Tool.new("bad_nested", "Bad nested", %{
+          items:
+            {:optional, :array, items: %{type: :object, properties: %{n: {:required, :string}}}}
+        })
+
+      assert_raise ArgumentError, ~r/invalid nested schema/, fn ->
+        Tool.to_mcp_format(bad_nested)
+      end
+
+      bad_type =
+        Tool.new("bad_type", "Bad type", %{
+          scores: {:optional, :array, items: %{type: :float}}
+        })
+
+      assert_raise ArgumentError, ~r/invalid :items schema type/, fn ->
+        Tool.to_mcp_format(bad_type)
+      end
+    end
+
+    test "preserves literal schema keywords without rewriting them as schemas" do
+      tool =
+        Tool.new("literals", "Literal values", %{
+          configs:
+            {:optional, :array,
+             items: %{
+               type: :object,
+               default: %{"type" => "array"},
+               examples: [%{"type" => "array"}],
+               enum: [%{"type" => "array"}]
+             }}
+        })
+
+      items = Tool.to_mcp_format(tool)["inputSchema"]["properties"]["configs"]["items"]
+      assert items["default"] == %{"type" => "array"}
+      assert items["examples"] == [%{"type" => "array"}]
+      assert items["enum"] == [%{"type" => "array"}]
+    end
   end
 end
