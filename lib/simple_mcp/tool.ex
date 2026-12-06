@@ -9,13 +9,20 @@ defmodule SimpleMCP.Tool do
       %{
         name: {:required, :string, description: "User's name"},
         age: {:optional, :integer, description: "User's age"},
-        tags: {:optional, :array, description: "List of tags"}
+        tags: {:optional, :array, items: :string, description: "List of tags"}
       }
 
   Supported types: :string, :integer, :number, :boolean, :array, :object
+
+  For `:array` fields, pass `:items` as a schema type atom (`:string`, `:integer`,
+  `:number`, `:boolean`, `:object`, `:array`) or a JSON Schema map (e.g.
+  `%{type: :object, properties: %{...}}`). If `:items` is omitted on an `:array`
+  field, it defaults to `%{"type" => "string"}` so every emitted array schema
+  includes `"items"`.
   """
 
   @type schema_type :: :string | :integer | :number | :boolean | :array | :object
+  @type items_schema :: schema_type() | map()
   @type field_def :: {:required | :optional, schema_type(), keyword()}
 
   @type t :: %__MODULE__{
@@ -120,13 +127,96 @@ defmodule SimpleMCP.Tool do
   end
 
   defp build_property(type, opts) do
-    prop = %{"type" => type_to_json_type(type)}
-
-    case Keyword.get(opts, :description) do
-      nil -> prop
-      desc -> Map.put(prop, "description", desc)
-    end
+    %{"type" => type_to_json_type(type)}
+    |> put_when_set("description", Keyword.get(opts, :description))
+    |> put_array_items(type, opts)
   end
+
+  defp put_array_items(prop, :array, opts) do
+    items =
+      opts
+      |> Keyword.get(:items, :string)
+      |> build_items_schema()
+
+    Map.put(prop, "items", items)
+  end
+
+  defp put_array_items(prop, _type, _opts), do: prop
+
+  defp build_items_schema(:array) do
+    %{"type" => "array", "items" => %{"type" => "string"}}
+  end
+
+  defp build_items_schema(type) when type in [:string, :integer, :number, :boolean, :object] do
+    %{"type" => type_to_json_type(type)}
+  end
+
+  defp build_items_schema(schema) when is_map(schema) do
+    normalize_schema_map(schema)
+  end
+
+  defp build_items_schema(other) do
+    raise ArgumentError,
+          "invalid :items schema for :array property, expected a schema type atom or map, got: #{inspect(other)}"
+  end
+
+  defp normalize_schema_map(map) when is_map(map) do
+    map
+    |> Map.new(&normalize_schema_entry/1)
+    |> ensure_array_items()
+  end
+
+  defp normalize_schema_map(other) do
+    raise ArgumentError,
+          "invalid nested schema in :items, expected a map, got: #{inspect(other)}"
+  end
+
+  defp ensure_array_items(%{"type" => "array"} = normalized)
+       when not is_map_key(normalized, "items") do
+    Map.put(normalized, "items", %{"type" => "string"})
+  end
+
+  defp ensure_array_items(normalized), do: normalized
+
+  defp normalize_schema_entry({key, value}) do
+    key_str = to_string(key)
+    {key_str, normalize_schema_value(key_str, value)}
+  end
+
+  @literal_schema_keys ~w(default const enum examples)
+
+  defp normalize_schema_value(key, value) when key in @literal_schema_keys, do: value
+
+  defp normalize_schema_value("type", type)
+       when type in [:string, :integer, :number, :boolean, :array, :object] do
+    type_to_json_type(type)
+  end
+
+  defp normalize_schema_value("type", type) when is_atom(type) do
+    raise ArgumentError,
+          "invalid :items schema type, expected one of :string, :integer, :number, :boolean, :array, :object, got: #{inspect(type)}"
+  end
+
+  defp normalize_schema_value("items", items), do: build_items_schema(items)
+
+  defp normalize_schema_value("properties", props) when is_map(props) do
+    Map.new(props, fn {k, v} -> {to_string(k), normalize_schema_map(v)} end)
+  end
+
+  defp normalize_schema_value("required", list) when is_list(list) do
+    Enum.map(list, &to_string/1)
+  end
+
+  defp normalize_schema_value(_key, value) when is_map(value), do: normalize_schema_map(value)
+
+  defp normalize_schema_value(_key, list) when is_list(list) do
+    Enum.map(list, &normalize_list_item/1)
+  end
+
+  defp normalize_schema_value(_key, value), do: value
+
+  defp normalize_list_item(value) when is_map(value), do: normalize_schema_map(value)
+  defp normalize_list_item(value), do: value
 
   defp accumulate_required(:required, key_str, req), do: [key_str | req]
   defp accumulate_required(:optional, _key_str, req), do: req
